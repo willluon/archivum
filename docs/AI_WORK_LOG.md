@@ -56,9 +56,25 @@ Look for recurring task types where AI helps or hurts, common failure modes, hum
 - **Verification:**
   - Local: `ruff check .` passed; `pytest` 99 passed, 0 warnings.
   - Migration round trip (`upgrade head` → `downgrade base` → `upgrade head`) clean on a fresh scratch database.
-  - CI with the new actions and constraints: not yet run at time of writing.
+  - CI on push (`ea231c8`): green (run 46719483580); 99 passed on Linux, Node 20 deprecation annotation gone, pinned versions installed.
 - **Time:** Unknown; not measured.
 - **Comparison baseline:** None.
-- **Status:** Awaiting review.
+- **Status:** Verified.
 - **Evidence:** This commit's diff; local test output.
 - **Follow-ups noticed (not acted on):** `alembic downgrade base` fails on a database that holds V0.2+ audit rows: migration 0003's downgrade re-adds a narrower audit action CHECK that existing rows violate. It is transactional, so nothing is left half-applied. CI is unaffected because it downgrades on an empty database. Possibly intended (lossy downgrade), but undocumented.
+
+### 2026-12-01 — Write V0.5a spec (asynchronous processing)
+- **Objective / acceptance criteria:** A reviewed spec for the next milestone, covering objective, current behavior, scope, non-goals, acceptance criteria, and affected components.
+- **Scope:** `docs/specs/v0.5a-async-processing.md` only. No code.
+- **AI involvement:** Read the roadmap, ADR-0002/0004, the architecture overview, and the repository write paths; surfaced decisions; drafted the spec.
+- **Human involvement:** Decided the scope split (V0.5a/V0.5b), extraction formats (plain text + PDF via pypdf), and derived-state storage (new `representations` table). Approved the new read endpoint and the timing defaults.
+- **Outcome:**
+  - Spec approved.
+  - While reading the code, the agent found that `scripts/demo.sh` uses text files labeled `application/pdf`. They would dead-letter under real PDF extraction, so the demo fix went into scope.
+  - Agent's first draft specified a 202 response as problem+json, which RFC 9457 reserves for errors. The agent caught and corrected it before commit.
+- **Scope deviations:** None.
+- **Verification:** Not applicable (document only).
+- **Time:** Unknown; not measured.
+- **Comparison baseline:** None.
+- **Status:** Verified (owner-approved).
+- **Evidence:** This commit.
