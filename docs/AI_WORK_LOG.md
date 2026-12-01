@@ -22,4 +22,43 @@ Collect real evidence of AI usefulness, limitations, human intervention, and eng
 Look for recurring task types where AI helps or hurts, common failure modes, human correction effort, and verified outcomes. Compare speed and reliability only where evidence supports the comparison. Avoid treating an AI-generated change as a productivity gain solely because it was generated quickly.
 
 ## Entries
-No tasks recorded in this reorganized log yet.
+
+### 2026-12-01 — Restore local dev environment and re-verify after inactivity
+- **Objective / acceptance criteria:** After ~4 months inactive, confirm the project still builds and passes on current dependency versions, both in CI and locally (migrations up/down, lint, full test suite).
+- **Scope:** Environment setup and verification only. No source code changes.
+- **AI involvement:** Repository review (state, architecture, tests, blockers), next-task proposal, toolchain installation (Python 3.14, Docker Desktop via winget), running all checks.
+- **Human involvement:** Chose Docker Desktop over native Postgres; approved pushing to the public repo.
+- **Outcome:** Everything passed with no fixes needed. The review found the blockers: local Python was 3.11 (project requires >=3.14), no Docker/Postgres installed, and dependencies are lower-bound only, so drift was possible. A commit was also made with a personal email via global git config; the agent caught it before push and set a repo-local noreply identity.
+- **Scope deviations:** None.
+- **Verification:**
+  - CI on push (`394ce85`): green (run 46716118298).
+  - Local (Python 3.14.10, Postgres 17 in Docker): `alembic upgrade head`, `alembic downgrade base`, `alembic upgrade head` all clean; `ruff check .` passed; `pytest` 99 passed in 8.16s.
+  - Resolved versions included fastapi 0.165.0, SQLAlchemy 2.1.9, alembic 1.20.1, pytest 9.2.0.
+  - Not run locally: `scripts/demo.sh` (covered by CI).
+- **Time:** Unknown; not measured.
+- **Comparison baseline:** None.
+- **Status:** Verified.
+- **Evidence:** CI run 46716118298; local pytest output.
+- **Follow-ups noticed (not acted on):** Starlette deprecation warning (`httpx` with `TestClient`, suggests `httpx2`); GitHub Actions warns `actions/checkout@v4` and `actions/setup-python@v5` target deprecated Node 20; dependencies are unpinned.
+
+### 2026-12-01 — Fix three follow-ups: TestClient warning, deprecated CI actions, unpinned dependencies
+- **Objective / acceptance criteria:** Remove the Starlette TestClient deprecation warning; move CI off actions that target deprecated Node 20; pin exact dependency versions for dev and CI. Tests, lint, and migrations must still pass.
+- **Scope:** `pyproject.toml` (one dev dependency), `.github/workflows/ci.yml`, new `constraints.txt`, one README line. No source code changes.
+- **AI involvement:** Investigation (read Starlette's import fallback, checked latest action releases and their Node runtimes and v7 breaking changes), implementation, verification, separate fresh-context AI review of the diff.
+- **Human involvement:** Chose the pinning approach (constraints file over uv lock file or upper bounds) when the agent surfaced it as a decision.
+- **Outcome:**
+  - Added `httpx2` to dev deps (Starlette prefers it; `httpx` stays a runtime dependency for the CLI client). Warning gone.
+  - Bumped `actions/checkout` v4→v7 and `actions/setup-python` v5→v7 (both node24; CI doesn't use the removed `pip-install` input).
+  - Added `constraints.txt` from `pip freeze`; CI and README install with `-c constraints.txt`.
+  - Agent's first draft of the constraints header had a regenerate command that would have overwritten the header itself; agent caught and reworded it.
+  - AI review found no blocking issues. It flagged that the header claimed "verified in CI" before CI had run, which was reworded.
+- **Scope deviations:** None.
+- **Verification:**
+  - Local: `ruff check .` passed; `pytest` 99 passed, 0 warnings.
+  - Migration round trip (`upgrade head` → `downgrade base` → `upgrade head`) clean on a fresh scratch database.
+  - CI with the new actions and constraints: not yet run at time of writing.
+- **Time:** Unknown; not measured.
+- **Comparison baseline:** None.
+- **Status:** Awaiting review.
+- **Evidence:** This commit's diff; local test output.
+- **Follow-ups noticed (not acted on):** `alembic downgrade base` fails on a database that holds V0.2+ audit rows: migration 0003's downgrade re-adds a narrower audit action CHECK that existing rows violate. It is transactional, so nothing is left half-applied. CI is unaffected because it downgrades on an empty database. Possibly intended (lossy downgrade), but undocumented.

@@ -60,7 +60,7 @@ no Elasticsearch, no Kafka — see the ADRs for why not (yet).
 
 ```bash
 docker compose up -d          # PostgreSQL 17 on localhost:5432
-pip install -e ".[dev]"
+pip install -c constraints.txt -e ".[dev]"   # exact versions pinned in constraints.txt
 alembic upgrade head
 pytest
 ruff check .
