@@ -20,6 +20,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     Table,
     Text,
     UniqueConstraint,
@@ -326,4 +327,64 @@ audit_events = Table(
     ),
     CheckConstraint("target_type IN ('entry','schema')", name="target_type_valid"),
     Index("ix_audit_events_target", "target_id", "id"),
+)
+
+# ── processing (V0.5a, ADR-0011) ──────────────────────────────────────────
+
+JOB_STATES = ("queued", "running", "succeeded", "dead")
+REPRESENTATION_KINDS = ("text",)
+
+# Operational state: the truth about work owed. One row per (kind, content);
+# the idempotency key makes enqueue a no-op for bytes already scheduled.
+processing_jobs = Table(
+    "processing_jobs",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("kind", Text, nullable=False),
+    Column(
+        "blob_id", UUID(as_uuid=True), ForeignKey("blobs.id", ondelete="RESTRICT"), nullable=False
+    ),
+    Column("idempotency_key", Text, nullable=False, unique=True),
+    Column("state", Text, nullable=False, server_default=text("'queued'")),
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    Column("max_attempts", Integer, nullable=False, server_default=text("5")),
+    Column("run_after", TIMESTAMP(timezone=True), nullable=False, server_default=func.now()),
+    Column("lease_expires_at", TIMESTAMP(timezone=True), nullable=True),
+    Column("locked_by", Text, nullable=True),
+    Column("last_error", Text, nullable=True),
+    Column("payload", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", TIMESTAMP(timezone=True), nullable=False, server_default=func.now()),
+    Column("finished_at", TIMESTAMP(timezone=True), nullable=True),
+    CheckConstraint("state IN ('queued','running','succeeded','dead')", name="state_valid"),
+    CheckConstraint("kind <> ''", name="kind_nonempty"),
+    CheckConstraint("attempts >= 0", name="attempts_nonneg"),
+    CheckConstraint("max_attempts >= 1", name="max_attempts_positive"),
+    CheckConstraint(
+        "(state = 'running') = (lease_expires_at IS NOT NULL AND locked_by IS NOT NULL)",
+        name="lease_iff_running",
+    ),
+    Index("ix_processing_jobs_due", "run_after", postgresql_where=text("state = 'queued'")),
+    Index(
+        "ix_processing_jobs_leased",
+        "lease_expires_at",
+        postgresql_where=text("state = 'running'"),
+    ),
+)
+
+# Derived state (architecture overview, canonical-vs-derived table): losing a
+# row costs only recomputation. Keyed by content, so identical bytes shared by
+# many documents or versions are processed once.
+representations = Table(
+    "representations",
+    metadata,
+    Column(
+        "blob_id", UUID(as_uuid=True), ForeignKey("blobs.id", ondelete="RESTRICT"), nullable=False
+    ),
+    Column("kind", Text, nullable=False),
+    Column("text", Text, nullable=False),
+    Column("processor_version", Text, nullable=False),
+    Column("created_at", TIMESTAMP(timezone=True), nullable=False, server_default=func.now()),
+    PrimaryKeyConstraint("blob_id", "kind"),
+    CheckConstraint("kind IN ('text')", name="kind_valid"),
 )

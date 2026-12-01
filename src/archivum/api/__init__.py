@@ -11,6 +11,7 @@ from archivum import __version__
 from archivum.content import LocalFilesystemContentStore
 from archivum.db import create_db_engine
 from archivum.metadata import MetadataService
+from archivum.processing import ProcessingService
 from archivum.repository import RepositoryService
 
 
@@ -37,6 +38,7 @@ def create_app(engine=None, store=None, max_upload_bytes: int | None = None):
     app.state.engine = engine
     app.state.repository = RepositoryService(engine, store)
     app.state.metadata_service = MetadataService(engine)
+    app.state.processing_service = ProcessingService(engine)
     app.state.max_upload_bytes = (
         max_upload_bytes
         if max_upload_bytes is not None

@@ -4,8 +4,15 @@ A portfolio-scale **Enterprise Content Management (ECM) platform** — a documen
 repository with durable document identity, content-addressed storage, dynamic
 metadata schemas, versioning, audit, search, and asynchronous processing.
 
-**Status: V0.4 — HTTP API.** Archivum now has its permanent external
-contract: a FastAPI service under `/api/v1` (ADR-0010) over the proven
+**Status: V0.5a — asynchronous processing.** Uploads and new versions of
+plain-text and PDF documents enqueue text extraction in the same
+transaction; `archivum worker` processes a PostgreSQL job queue (SKIP LOCKED
+claims, leases with fenced completion, backoff retries, dead-lettering,
+per-content idempotency — ADR-0011), and extracted text is served at
+`GET /api/v1/documents/{id}/versions/{n}/text`.
+
+V0.4 gave archivum its permanent external contract: a FastAPI service
+under `/api/v1` (ADR-0010) over the proven
 repository — permanent UUID identity, content-addressed blobs, append-only
 version history with restore-as-new-version, and generic typed-EAV
 metadata with provenance that survives human verification. Every mutation
@@ -16,8 +23,8 @@ weakness. Errors are RFC 9457 `application/problem+json` with stable
 codes; downloads stream with the content SHA-256 as their ETag; storage
 internals never serialize. The CLI is a pure HTTP client (`archivum serve`
 runs the server); `scripts/demo.sh` drives a live server end to end in CI.
-Interactive docs at `/docs` when serving. Next: asynchronous processing
-(see [`docs/roadmap.md`](docs/roadmap.md)).
+Interactive docs at `/docs` when serving. Next: domain events and
+thumbnails (V0.5b), then search (see [`docs/roadmap.md`](docs/roadmap.md)).
 
 ## What this is
 

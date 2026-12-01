@@ -43,6 +43,8 @@ def clean_db(engine):
         conn.execute(text("UPDATE metadata_schemas SET state = 'draft', name = id::text"))
         conn.execute(text("DELETE FROM metadata_fields"))
         conn.execute(text("DELETE FROM metadata_schemas"))
+        conn.execute(text("DELETE FROM processing_jobs"))
+        conn.execute(text("DELETE FROM representations"))
         conn.execute(text("DELETE FROM blobs"))
         conn.execute(text("DELETE FROM principals WHERE principal_type <> 'system'"))
     return engine

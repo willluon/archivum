@@ -105,8 +105,11 @@ CLI is a pure HTTP client of this contract.
   verification. Metadata changes never create document versions, and
   audit events carry field identity but never values.
 - **AuditEvent** — append-only, in-transaction (ADR-0004).
-- **ProcessingJob** — queued | running | succeeded | failed | dead, with
-  attempts, backoff, idempotency key.
+- **ProcessingJob** — queued | running | succeeded | dead, with
+  attempts, lease, backoff, and a per-content idempotency key (ADR-0011).
+  A retryable failure is `queued` with a later `run_after`, not a state.
+- **Representation** — derived output of a processor (e.g. extracted
+  text), keyed by blob + kind, so identical bytes are processed once.
 
 ## Canonical vs derived state
 
@@ -131,7 +134,7 @@ Blob-first write ordering (ADR-0003): bytes reach the ContentStore before
 the database transaction that references them. The tolerated orphan is a
 blob without a row; a row without bytes cannot happen. Jobs and domain
 events are enqueued in the same transaction as the state change that
-warrants them (outbox pattern, from V0.5).
+warrants them (jobs from V0.5a; the domain-event outbox in V0.5b).
 
 ## Deliberately not here (yet)
 

@@ -78,3 +78,40 @@ Look for recurring task types where AI helps or hurts, common failure modes, hum
 - **Comparison baseline:** None.
 - **Status:** Verified (owner-approved).
 - **Evidence:** This commit.
+
+### 2026-12-01 — Implement V0.5a (job queue + text extraction)
+- **Objective / acceptance criteria:** The 12 criteria in `docs/specs/v0.5a-async-processing.md`.
+- **Scope:** Migration 0006; `processing/` module (queue, worker, processors); three enqueue hooks in the repository; text endpoint and DTOs; CLI `worker` and `text`; ADR-0011; demo, roadmap, and overview updates; pypdf dependency; 26 new tests.
+- **AI involvement:** Implementation, tests, verification, separate fresh-context AI review, fixes from review.
+- **Human involvement:** None during implementation (spec decisions made earlier). Awaiting owner review of the diff.
+- **Outcome:**
+  - All criteria met. The final suite has 125 tests: 99 existing and 26 new.
+  - Chose pypdf 7.1.0 (18 days old) over the 5-day-old 7.2.0 as a supply-chain precaution.
+  - Mutation checks (deliberately breaking code to confirm tests fail):
+    - Removing fencing, SKIP LOCKED, or lease reclaim each failed at least one test.
+    - Reverting the complete-inside-try fix failed its new test.
+  - AI review found two real defects, both fixed with tests:
+    - A read-order race in the text status lookup could briefly return a wrong 404 just before the 200. Fixed by reading the job before the representation.
+    - A failure while saving results (e.g. unencodable surrogates in PDF text) escaped the retry/dead-letter path and could kill the worker. Fixed by sanitizing text and routing save failures through `fail()`.
+  - Review also prompted: worker loop survives transient DB errors; fixed an inaccurate "regenerates later" comment; removed hardcoded processor names; added tests for fail() fencing, job payloads, and claim continuing past a dead-lettered job.
+  - Agent mistakes:
+    - A stray `cat` with no input hung a command until stopped.
+    - A scripted file edit hit an encoding error mid-write and truncated the new, untracked `tests/test_processing.py` to zero bytes. The agent noticed the test count drop and rebuilt the file from its own earlier content.
+    - Lesson: don't rewrite untracked files with ad-hoc scripts; use the editor tool.
+  - Correction to an earlier entry: the `alembic downgrade` failure noted as a follow-up is intended behavior. Migrations 0002–0004 deliberately refuse lossy downgrades and say so in their docstrings. 0006 follows the same rule (refuses while unfinished jobs exist).
+- **Scope deviations:** `archivum worker --drain` added beyond spec for the demo; recorded as a spec amendment after AI review and approved by the owner. README status paragraph updated to V0.5a at the owner's request.
+- **Verification:**
+  - `ruff check .` passed; `pytest` 125 passed.
+  - Migrations up → down → up clean on a fresh scratch database.
+  - `scripts/demo.sh` passed in a Linux python:3.14 container against local Postgres: pending before the worker, text after `worker --drain`.
+  - Not run natively on Windows: Git Bash path mangling and CRLF line endings, local-only issues. CI on push: not yet run.
+- **Time:** Unknown; not measured.
+- **Comparison baseline:** None.
+- **Status:** Awaiting review.
+- **Evidence:** This commit's diff; local test and demo output.
+- **Follow-ups noticed (not acted on):**
+  - No backfill/reprocess command, so content from before V0.5a has no extracted text.
+  - No CLI/HTTP surface for `requeue_dead`.
+  - No pytest coverage of CLI exit codes; only the demo covers them.
+  - Check the claim query with `EXPLAIN` once many succeeded jobs exist; they are never pruned.
+  - CI demo logs warnings for leftover test jobs whose files were in pytest temp dirs.

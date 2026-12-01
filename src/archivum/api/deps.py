@@ -11,6 +11,7 @@ from fastapi import Header, Request
 from archivum.api.problems import ApiProblem
 from archivum.identity import ensure_user_principal
 from archivum.metadata import MetadataService
+from archivum.processing import ProcessingService
 from archivum.repository import RepositoryService
 
 
@@ -20,6 +21,10 @@ def get_repo(request: Request) -> RepositoryService:
 
 def get_meta(request: Request) -> MetadataService:
     return request.app.state.metadata_service
+
+
+def get_processing(request: Request) -> ProcessingService:
+    return request.app.state.processing_service
 
 
 def get_actor(

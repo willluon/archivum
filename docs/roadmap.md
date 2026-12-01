@@ -67,13 +67,22 @@ a pure HTTP client and the demo runs against a live server. Migration
 provably mutate nothing, no storage internals leak, and the demo drives
 the live server end to end.
 
-## V0.5 — Asynchronous processing
+## V0.5a — Asynchronous processing *(done 2026-12-01)*
 
-`processing_jobs` table, SKIP LOCKED worker, retries with backoff,
-dead-letter state, idempotency keys; transactional outbox for domain events.
-First processors: text extraction, thumbnail generation.
+V0.5 was split (2026-12-01): the domain-event outbox has no consumer until
+search, so it moved to V0.5b with thumbnails. V0.5a ships the
+`processing_jobs` table, a SKIP LOCKED worker with leases and fenced
+completion, retries with backoff, dead-lettering, per-content idempotency
+keys, enqueue-in-transaction, derived `representations`, and text extraction
+(plain text + PDF) with a read endpoint (ADR-0011,
+`docs/specs/v0.5a-async-processing.md`).
 **Done when:** a killed worker mid-job loses nothing; a poisoned job dead-
 letters after max attempts; processors are idempotent under forced retry.
+
+## V0.5b — Domain events and thumbnails
+
+Transactional outbox for domain events; thumbnail generation as the second
+processor.
 
 ## V0.6 — Search
 

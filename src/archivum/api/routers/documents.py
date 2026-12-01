@@ -8,12 +8,14 @@ from fastapi import APIRouter, Depends, Form, Query, Request, Response, UploadFi
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from archivum.api.deps import get_actor, get_meta, get_repo, require_if_match
+from archivum.api.deps import get_actor, get_meta, get_processing, get_repo, require_if_match
 from archivum.api.dto import (
     AuditEventInfo,
     AuditPage,
     CurrentVersion,
     DocumentDetail,
+    ExtractedText,
+    ExtractionPending,
     MetadataState,
     MetadataValueInfo,
     SchemaRef,
@@ -240,6 +242,49 @@ def download_version(
     document_id: uuid.UUID, version_number: int, repo=Depends(get_repo)
 ):
     return _download(repo, document_id, version_number)
+
+
+@router.get(
+    "/{document_id}/versions/{version_number}/text",
+    summary="Extracted text of a version (200 ready, 202 pending)",
+    responses={202: {"model": ExtractionPending, "description": "extraction pending"}},
+)
+def version_text(
+    document_id: uuid.UUID,
+    version_number: int,
+    response: Response,
+    repo=Depends(get_repo),
+    processing=Depends(get_processing),
+) -> ExtractedText | ExtractionPending:
+    fetch_document(repo, document_id)
+    version = repo.get_version(document_id, version_number)
+    status = processing.text_status(version["sha256"], version["mime_type"])
+    state = status["state"]
+    if state == "ready":
+        response.headers["ETag"] = f'"{version["sha256"].hex()}-{status["processor_version"]}"'
+        return ExtractedText(version_number=version_number, **status)
+    if state in ("queued", "running"):
+        response.status_code = 202
+        return ExtractionPending(**status)
+    if state == "dead":
+        # 409 like the API's other resource-state problems: the request is
+        # fine, the version's content could not be processed
+        raise ApiProblem(
+            409, "text_extraction_failed",
+            f"text extraction failed for version {version_number} after "
+            f"{status['attempts']} attempts",
+        )
+    if state == "unsupported":
+        raise ApiProblem(
+            404, "text_unsupported",
+            f"text extraction does not support {version['mime_type']!r}",
+        )
+    # Content stored before V0.5a was never scheduled; a succeeded job whose
+    # derived row was lost also lands here. Neither regenerates on its own
+    # yet (a backfill/reprocess command is a recorded follow-up, ADR-0011).
+    raise ApiProblem(
+        404, "text_not_available", f"no extracted text for version {version_number}"
+    )
 
 
 @router.post(

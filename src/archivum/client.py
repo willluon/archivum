@@ -81,6 +81,11 @@ class ArchivumClient:
     def verification(self, document_id: str) -> dict:
         return self._request("GET", f"/documents/{document_id}/verification").json()
 
+    def text(self, document_id: str, version_number: int) -> tuple[int, dict]:
+        """(200, text body) when ready; (202, pending state) while queued/running."""
+        r = self._request("GET", f"/documents/{document_id}/versions/{version_number}/text")
+        return r.status_code, r.json()
+
     def metadata(self, document_id: str) -> dict:
         return self._request("GET", f"/documents/{document_id}/metadata").json()
 

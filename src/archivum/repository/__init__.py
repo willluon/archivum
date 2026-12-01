@@ -31,6 +31,7 @@ from archivum.domain import (
     validate_title,
 )
 from archivum.identity import ROOT_ENTRY_ID
+from archivum.processing import enqueue_for_version
 
 
 class RepositoryService:
@@ -242,6 +243,10 @@ class RepositoryService:
                 .where(documents.c.entry_id == document_id)
                 .values(current_version_id=version_id)
             )
+            enqueue_for_version(
+                conn, blob_id=blob_id, sha256=put.sha256, mime_type=mime_type,
+                document_id=document_id, version_number=1,
+            )
             record_event(
                 conn,
                 actor_id=actor_id,
@@ -368,6 +373,10 @@ class RepositoryService:
                 action="DOCUMENT_VERSION_CREATED",
                 details=details,
             )
+            enqueue_for_version(
+                conn, blob_id=blob_id, sha256=put.sha256, mime_type=mime_type,
+                document_id=document_id, version_number=result["version_number"],
+            )
             result["revision"] = new_revision
             return result
 
@@ -419,6 +428,12 @@ class RepositoryService:
                 change_note=change_note or f"restored from version {version_number}",
                 action="DOCUMENT_VERSION_RESTORED",
                 details=details,
+            )
+            # Usually a no-op: the restored bytes were scheduled when first
+            # ingested. Kept so content from before V0.5a gets scheduled too.
+            enqueue_for_version(
+                conn, blob_id=source.blob_id, sha256=sha256, mime_type=source.mime_type,
+                document_id=document_id, version_number=result["version_number"],
             )
             result["revision"] = new_revision
             return result

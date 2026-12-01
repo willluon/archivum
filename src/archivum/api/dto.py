@@ -148,3 +148,14 @@ class ResolveResult(_Base):
 class VerificationResult(_Base):
     versions: dict[int, bool]
     all_ok: bool
+
+
+class ExtractedText(_Base):
+    version_number: int
+    processor_version: str
+    text: str
+
+
+class ExtractionPending(_Base):
+    state: str
+    attempts: int

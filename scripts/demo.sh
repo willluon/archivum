@@ -4,6 +4,8 @@
 set -euo pipefail
 
 WORK=$(mktemp -d)
+# The *.pdf demo files are synthetic plain text, ingested as text/plain so the
+# V0.5a extractor treats them honestly; the V0.5a section uses a real PDF.
 printf 'SYNTHETIC DEMO PERMIT - fictional municipality of Exempla\n' > "$WORK/permit.pdf"
 ROOT="demo-$(date +%s)"
 
@@ -24,7 +26,7 @@ archivum mkdir "/$ROOT/Inbox"
 archivum mkdir "/$ROOT/Building"
 archivum mkdir "/$ROOT/Building/Permits"
 
-archivum ingest "$WORK/permit.pdf" "/$ROOT/Inbox" --mime application/pdf
+archivum ingest "$WORK/permit.pdf" "/$ROOT/Inbox" --mime text/plain
 ID1=$(archivum info "/$ROOT/Inbox/permit.pdf" | awk '/^id:/{print $2}')
 
 archivum rename "/$ROOT/Inbox/permit.pdf" "BP-2026-1842.pdf"
@@ -47,16 +49,16 @@ archivum ls "/$ROOT/Building/Permits"
 
 echo "=== V0.2: immutable version history (ADR-0007) ==="
 printf 'SYNTHETIC CONTRACT v1 - fictional municipality of Exempla\n' > "$WORK/contract.pdf"
-archivum ingest "$WORK/contract.pdf" "/$ROOT" --mime application/pdf
+archivum ingest "$WORK/contract.pdf" "/$ROOT" --mime text/plain
 CID1=$(archivum info "/$ROOT/contract.pdf" | awk '/^id:/{print $2}')
 
 printf 'SYNTHETIC CONTRACT v2 - revised terms\n' > "$WORK/contract.pdf"
 archivum version-add "/$ROOT/contract.pdf" "$WORK/contract.pdf" \
-    --mime application/pdf --note "second draft"
+    --mime text/plain --note "second draft"
 
 printf 'SYNTHETIC CONTRACT v3 - final terms\n' > "$WORK/contract.pdf"
 archivum version-add "/$ROOT/contract.pdf" "$WORK/contract.pdf" \
-    --mime application/pdf --note "third draft" --expect 2
+    --mime text/plain --note "third draft" --expect 2
 
 archivum restore "/$ROOT/contract.pdf" 1
 
@@ -105,7 +107,7 @@ archivum schema show "Building Permit"
 archivum schema show "Invoice"
 
 printf 'SYNTHETIC PERMIT DOCUMENT - fictional municipality of Exempla\n' > "$WORK/permit-meta.pdf"
-archivum ingest "$WORK/permit-meta.pdf" "/$ROOT" --mime application/pdf
+archivum ingest "$WORK/permit-meta.pdf" "/$ROOT" --mime text/plain
 archivum metadata assign "/$ROOT/permit-meta.pdf" "Building Permit"
 archivum metadata set "/$ROOT/permit-meta.pdf" permit_number "DEMO-2026-001"
 archivum metadata set "/$ROOT/permit-meta.pdf" property_address "10 Example Street" \
@@ -123,7 +125,7 @@ echo "$ADDR_LINE" | grep -q 'verified=yes' || { echo "FAIL: verification missing
 echo "machine provenance survived human verification"
 
 printf 'SYNTHETIC INVOICE DOCUMENT - fictional vendor\n' > "$WORK/invoice.pdf"
-archivum ingest "$WORK/invoice.pdf" "/$ROOT" --mime application/pdf
+archivum ingest "$WORK/invoice.pdf" "/$ROOT" --mime text/plain
 archivum metadata assign "/$ROOT/invoice.pdf" "Invoice"
 archivum metadata set "/$ROOT/invoice.pdf" invoice_number "INV-0042"
 archivum metadata set "/$ROOT/invoice.pdf" vendor "Exempla Office Supply Co"
@@ -177,5 +179,25 @@ if curl -fsS "$DOC_URL/$DOC_ID" | grep -q 'storage_key'; then
     exit 1
 fi
 echo "content round-trips over HTTP; no storage internals exposed"
+
+echo "=== V0.5a: asynchronous processing (ADR-0011) ==="
+python "$(dirname "$0")/../tests/synthetic_pdf.py" "SYNTHETIC SITE PLAN - fictional municipality of Exempla"     > "$WORK/site-plan.pdf"
+archivum ingest "$WORK/site-plan.pdf" "/$ROOT" --mime application/pdf
+
+# extraction is asynchronous: before a worker runs, the text is pending (exit 3)
+set +e
+archivum text "/$ROOT/site-plan.pdf"
+STATUS=$?
+set -e
+[ "$STATUS" = "3" ] || { echo "FAIL: expected pending (exit 3) before the worker ran, got $STATUS"; exit 1; }
+
+archivum worker --drain
+
+archivum text "/$ROOT/site-plan.pdf" | grep -q 'SYNTHETIC SITE PLAN'     || { echo "FAIL: PDF text not extracted"; exit 1; }
+archivum text "/$ROOT/Building/Permits/BP-2026-1842.pdf" | grep -q 'SYNTHETIC DEMO PERMIT'     || { echo "FAIL: plain text not extracted"; exit 1; }
+# v4 restored v1's bytes: same content, so the same extracted text
+archivum text "/$ROOT/contract.pdf" | grep -q 'SYNTHETIC CONTRACT v1'     || { echo "FAIL: restored version text"; exit 1; }
+archivum text "/$ROOT/contract.pdf" --version 3 | grep -q 'final terms'     || { echo "FAIL: historical version text"; exit 1; }
+echo "PDF and plain text extracted by the worker; restored content reuses its extraction"
 
 echo "demo OK"

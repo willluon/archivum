@@ -1,8 +1,9 @@
 """archivum CLI — a pure HTTP client of the archivum API (ADR-0010).
 
-Every command except `serve` talks to the API at ARCHIVUM_API_URL (default
-http://127.0.0.1:8000). Configuration: ARCHIVUM_ACTOR (actor display name,
-default OS user); for `serve`: DATABASE_URL, ARCHIVUM_STORE_ROOT.
+Every command except `serve` and `worker` talks to the API at ARCHIVUM_API_URL
+(default http://127.0.0.1:8000). Configuration: ARCHIVUM_ACTOR (actor display
+name, default OS user); for `serve` and `worker`: DATABASE_URL,
+ARCHIVUM_STORE_ROOT.
 """
 
 import argparse
@@ -46,6 +47,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("serve", help="run the archivum API server")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
+
+    p = sub.add_parser("worker", help="run the background processing worker")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--once", action="store_true", help="process at most one due job")
+    mode.add_argument("--drain", action="store_true", help="process jobs until none is due")
 
     p = sub.add_parser("mkdir", help="create a folder")
     p.add_argument("path")
@@ -93,6 +99,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("version_number", type=int)
     p.add_argument("--note")
     p.add_argument("--expect", type=int, help="expected revision (If-Match)")
+
+    p = sub.add_parser("text", help="show a version's extracted text")
+    p.add_argument("path")
+    p.add_argument("--version", type=int, help="version number (default: current)")
 
     schema_p = sub.add_parser("schema", help="metadata schema management")
     schema_sub = schema_p.add_subparsers(dest="schema_command", required=True)
@@ -201,6 +211,21 @@ def run(args, client: ArchivumClient) -> int:
         result = client.restore(entry["id"], args.version_number, args.note, args.expect)
         print(f"restored version {args.version_number} as version {result['version_number']}")
 
+    elif args.command == "text":
+        entry = client.resolve(args.path)
+        number = args.version
+        if number is None:
+            info, _ = client.get_document(entry["id"])
+            number = info["current_version"]["version_number"]
+        status, body = client.text(entry["id"], number)
+        if status == 202:
+            print(
+                f"extraction pending (state={body['state']} attempts={body['attempts']})",
+                file=sys.stderr,
+            )
+            return 3
+        print(body["text"])
+
     elif args.command == "schema":
         if args.schema_command == "create":
             schema = client.create_schema(args.name, args.description)
@@ -262,6 +287,30 @@ def run(args, client: ArchivumClient) -> int:
     return 0
 
 
+def run_worker(args) -> int:
+    import logging
+    from pathlib import Path
+
+    from archivum.content import LocalFilesystemContentStore
+    from archivum.db import create_db_engine
+    from archivum.processing import Worker
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    store = LocalFilesystemContentStore(Path(os.environ.get("ARCHIVUM_STORE_ROOT", "blobs")))
+    worker = Worker(create_db_engine(), store)
+    if args.once:
+        outcome = worker.run_once()
+        print(f"job: {outcome}" if outcome else "no job due")
+    elif args.drain:
+        print(f"drained: {worker.drain()} job attempt(s)")
+    else:
+        try:
+            worker.run_forever()
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -272,6 +321,9 @@ def main(argv: list[str] | None = None) -> int:
 
         uvicorn.run(create_app(), host=args.host, port=args.port, log_level="warning")
         return 0
+
+    if args.command == "worker":
+        return run_worker(args)
 
     client = ArchivumClient(actor=os.environ.get("ARCHIVUM_ACTOR") or getpass.getuser())
     try:
