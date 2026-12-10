@@ -209,10 +209,35 @@ Look for recurring task types where AI helps or hurts, common failure modes, hum
   - `ruff check .` passed.
   - `pytest` 146 passed (139 plus 7 new).
   - Live `archivum jobs reprocess [--dry-run]` against the dev database: exit 0.
-  - CI: not yet run.
+  - CI on push (`55e76ba`): green (run 48556690979); 146 passed on Linux, demo OK.
 - **Time:** Unknown; not measured.
 - **Comparison baseline:** None.
-- **Status:** Owner approved; CI pending.
+- **Status:** Verified (owner approved; CI green).
 - **Evidence:** This task's diff; local test and CLI output.
 - **Follow-ups noticed (not acted on):**
   - There are no queue priorities, so a large reprocess delays extraction for new uploads.
+
+### 2026-12-10 — Restructure README; add ADR index
+- **Objective / acceptance criteria:** Make the GitHub landing page less of a text wall without losing substance. Every fact in the old README is kept or linked, and every link and version claim is checked against the repo.
+- **Scope:** `README.md` (restructured) and a new `docs/adr/README.md` (index of all 14 ADRs). Documentation only, on branch `readme-restructure` so the owner can review it rendered on GitHub.
+- **AI involvement:** Proposed the structure, then wrote it and checked it against the repo.
+- **Human involvement:** Raised the problem ("less of a text wall"). Reviews the rendered page.
+- **Outcome:**
+  - The two dense status paragraphs became a one-line summary, a milestone table, and a Mermaid architecture diagram. Design detail moved into short, grouped bullets with ADR references.
+  - Quick start now includes `serve`, `worker` and the demo. The CLI is shown as two tables: HTTP commands and direct-database commands.
+  - Added a CI badge. Docs links are now a table, including specs and the AI work log. The project background moved to the end.
+  - The README is longer (960 words against 674) because the CLI tables are new content, but the first screen is now scannable.
+  - Agent self-checks:
+    - Every relative link exists.
+    - Python 3.14, Postgres 17, FastAPI and pypdf all match `pyproject.toml` and `docker-compose.yml`.
+    - The CLI command list was generated from the argparse definitions.
+    - A comparison with the old README found two dropped details (the text endpoint path, "not to be deployed by a municipality"); both restored.
+    - The first diagram draft showed the worker twice; fixed.
+- **Scope deviations:** None.
+- **Verification:** Link and fact checks as above. Mermaid rendering and badge display can only be confirmed on GitHub, which the owner reviews on the branch.
+- **Time:** Unknown; not measured.
+- **Comparison baseline:** None.
+- **Status:** Awaiting review.
+- **Evidence:** This branch's diff and the rendered README on GitHub.
+- **Follow-ups noticed (not acted on):**
+  - The GitHub repo description mentions search, which doesn't exist yet. The repo has no topics.

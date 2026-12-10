@@ -1,101 +1,158 @@
 # archivum
 
-A portfolio-scale **Enterprise Content Management (ECM) platform** — a document
-repository with durable document identity, content-addressed storage, dynamic
-metadata schemas, versioning, audit, search, and asynchronous processing.
+[![CI](https://github.com/willluon/archivum/actions/workflows/ci.yml/badge.svg)](https://github.com/willluon/archivum/actions/workflows/ci.yml)
 
-**Status: V0.5a — asynchronous processing.** Uploads and new versions of
-plain-text and PDF documents enqueue text extraction in the same
-transaction; `archivum worker` processes a PostgreSQL job queue (SKIP LOCKED
-claims, leases with fenced completion, backoff retries, dead-lettering,
-per-content idempotency — ADR-0011), and extracted text is served at
-`GET /api/v1/documents/{id}/versions/{n}/text`.
+**A portfolio-scale enterprise content management (ECM) platform.** It is a
+document repository with permanent document identity, content-addressed
+storage, versioning, typed metadata, audit, and background processing,
+built on PostgreSQL.
 
-V0.4 gave archivum its permanent external contract: a FastAPI service
-under `/api/v1` (ADR-0010) over the proven
-repository — permanent UUID identity, content-addressed blobs, append-only
-version history with restore-as-new-version, and generic typed-EAV
-metadata with provenance that survives human verification. Every mutation
-of an existing resource requires `If-Match` against an aggregate-revision
-ETag (428 when missing, 412 when stale — checked and incremented in one
-atomic statement), which also closed V0.3's metadata last-write-wins
-weakness. Errors are RFC 9457 `application/problem+json` with stable
-codes; downloads stream with the content SHA-256 as their ETag; storage
-internals never serialize. The CLI is a pure HTTP client (`archivum serve`
-runs the server); `scripts/demo.sh` drives a live server end to end in CI.
-Interactive docs at `/docs` when serving. Next: domain events and
-thumbnails (V0.5b), then search (see [`docs/roadmap.md`](docs/roadmap.md)).
+> A serious independent system-design project, not a product. It is not meant
+> to replace a commercial ECM, be deployed by a municipality, or hold real
+> records. See [Background](#background).
 
-## What this is
+## Status
 
-archivum grows out of [a real capture tool](docs/current-system.md) I built and
-ran in production during a municipal Building Department internship: a scanner
-ingestion assistant that classifies scanned permits, extracts structured fields
-(OCR + vision-model fallback), validates them against county reference data, and
-routes everything through human verification before filing into a commercial ECM
-(Laserfiche). Working next to Laserfiche taught me the larger problem space —
-this project explores it from first principles at a scale one developer can
-build honestly.
+**Current: V0.5a, asynchronous processing.** Next: V0.5b (domain events,
+thumbnails), then V0.6 (search). Full plan: [`docs/roadmap.md`](docs/roadmap.md).
 
-It is **not** intended to replace Laserfiche, be deployed by any municipality,
-or hold production records. It is a serious independent system-design project.
+| Milestone | Delivers | |
+|---|---|---|
+| V0 | Scaffold, Postgres, migrations, CI | ✅ |
+| V0.1 | Repository kernel: folders, documents, blobs, audit | ✅ |
+| V0.2 | Immutable version history, restore as a new version | ✅ |
+| V0.3 | Metadata schemas defined as data, with provenance | ✅ |
+| V0.4 | HTTP API: the permanent `/api/v1` contract | ✅ |
+| V0.5a | Job queue, text extraction (plain text, PDF), operator tools | ✅ |
+| V0.5b | Domain-event outbox, thumbnails | Next |
+| V0.6 | Full-text and metadata search | Planned |
 
-## Core principles
+## Architecture
 
-- **A document is a durable logical entity, not a file path.** Identity is a
-  permanent UUID; rename, move, re-metadata, and re-version never change it.
-- **Logical state, binary content, and search index are separate concerns**
-  with an explicit canonical-vs-derived split: if the search index is lost,
-  no document is lost, and a rebuild command restores it.
-- **Human-in-the-loop is architecture, not apology.** Extracted metadata is a
-  suggestion until a person (or an explicit confidence policy) verifies it;
-  verification is the canonicalization boundary, and every metadata value
-  carries provenance.
-- **Audit is not debug logging.** Business events (who did what to which
-  object) are append-only records written in the same transaction as the
-  change they describe.
+```mermaid
+flowchart LR
+    CLI[CLI] -->|HTTP| API["API<br/>/api/v1"]
+    API --> SVC[Services]
+    SVC --> DB[("PostgreSQL<br/>state · audit · jobs")]
+    SVC --> CS[("ContentStore<br/>content-addressed blobs")]
+    W[Worker] --> DB
+    W --> CS
+    OPS["jobs commands"] -.->|direct| DB
+```
 
-## Stack
+A modular monolith. PostgreSQL holds relational state, the audit trail and
+the job queue, and will hold the search index too (ADR-0002). File bytes live
+behind a `ContentStore` interface, and API responses never expose storage
+paths. Details: [`docs/architecture/overview.md`](docs/architecture/overview.md).
 
-Python · PostgreSQL (relational core, full-text search, and job queue — one
-system, three duties, each with a documented upgrade path) · SQLAlchemy 2.0 +
-Alembic · FastAPI (from the API milestone) · content-addressed filesystem blob
-store behind a `ContentStore` interface. Modular monolith; no microservices,
-no Elasticsearch, no Kafka — see the ADRs for why not (yet).
+## Design highlights
 
-## Development
+**Identity and storage**
+- A document is a durable entity, not a file path. Its UUID never changes
+  through rename, move, new metadata, or new versions.
+- Content is addressed by its SHA-256: identical bytes are stored once. Bytes
+  are written before any row references them (ADR-0003).
+
+**History and audit**
+- Versions are append-only. Restoring an old version creates a new one, so
+  history is never rewritten (ADR-0007).
+- Audit records business events (who did what to which object). Each event
+  is written in the same transaction as the change it describes (ADR-0004).
+
+**Metadata**
+- Schemas such as "Building Permit" or "Invoice" are defined as data, with no
+  code changes between them (ADR-0008, ADR-0009).
+- Every value carries provenance (manual, extracted, imported, system) and a
+  confidence score. Extracted values stay suggestions until a person
+  verifies them.
+
+**API contract** (ADR-0010)
+- Changes to an existing resource require `If-Match`. A missing header
+  returns 428 and a stale one returns 412, so concurrent writes never
+  overwrite each other silently.
+- Errors use RFC 9457 `application/problem+json` with stable codes.
+- Downloads stream with the content SHA-256 as their ETag. Interactive docs
+  are at `/docs` while serving.
+
+**Processing** (ADR-0011, ADR-0014)
+- Text-extraction jobs are queued in the same transaction as the upload.
+- Workers claim jobs with `SKIP LOCKED` leases. A crashed worker loses
+  nothing, failures retry with backoff, and poison jobs are dead-lettered.
+- Derived text is keyed by content, so it is computed once per file and can
+  always be regenerated. It is served at
+  `GET /api/v1/documents/{id}/versions/{n}/text`.
+
+## Quick start
 
 ```bash
-docker compose up -d          # PostgreSQL 17 on localhost:5432
-pip install -c constraints.txt -e ".[dev]"   # exact versions pinned in constraints.txt
+docker compose up -d                          # PostgreSQL 17 on localhost:5432
+pip install -c constraints.txt -e ".[dev]"    # exact versions pinned
 alembic upgrade head
-pytest
-ruff check .
+pytest && ruff check .
+
+archivum serve                                # API on http://127.0.0.1:8000
+archivum worker                               # in another terminal
+bash scripts/demo.sh                          # end-to-end walkthrough (runs in CI)
 ```
 
 `DATABASE_URL` overrides the default connection string
 (`postgresql+psycopg://archivum:archivum@localhost:5432/archivum`).
 
-Downgrades are for development, not for rolling back a populated database:
-they refuse rather than destroy data, so back up before upgrading (ADR-0013).
+## CLI
 
-Operator commands for the processing queue use the database directly, like
-`archivum worker` (ADR-0012):
+Everyday commands go through the HTTP API (`ARCHIVUM_API_URL`, default
+`http://127.0.0.1:8000`):
 
-```bash
-archivum jobs backfill [--dry-run]       # enqueue processing for content stored before V0.5a
-archivum jobs list [--state dead]        # recent jobs with attempts and last error
-archivum jobs requeue JOB_ID             # retry a dead job (or --all-dead)
-archivum jobs reprocess [--dry-run]      # re-run stale or lost text; after all workers are upgraded
-```
+| Area | Commands |
+|---|---|
+| Folders and documents | `mkdir` · `ingest` · `ls` · `info` · `rename` · `mv` |
+| Versions | `versions` · `version-add` · `restore` · `verify` · `text` |
+| Audit | `audit` |
+| Metadata schemas | `schema create` · `schema field-add` · `schema publish` · `schema show` |
+| Document metadata | `metadata assign` · `metadata set` · `metadata verify` · `metadata show` |
+
+Server-side commands use the database directly (ADR-0012):
+
+| Command | Does |
+|---|---|
+| `serve` | Run the API server |
+| `worker [--once \| --drain]` | Process the job queue |
+| `jobs backfill [--dry-run]` | Queue processing for content stored before V0.5a |
+| `jobs list [--state dead]` | Recent jobs, with attempts and last error |
+| `jobs requeue JOB_ID \| --all-dead` | Retry dead jobs |
+| `jobs reprocess [--dry-run]` | Re-run stale or lost text. Run it only after every worker is upgraded. |
+
+`archivum <command> --help` shows the options for each command.
+
+> **Migrations:** downgrades are for development. They refuse rather than
+> destroy data, so back up before upgrading a real database (ADR-0013).
+
+## Stack
+
+Python 3.14 · PostgreSQL 17 · SQLAlchemy 2 + Alembic · FastAPI · pypdf.
+There are no microservices, no Elasticsearch, and no Kafka. The ADRs explain
+why not (yet).
 
 ## Documentation
 
-- [`docs/roadmap.md`](docs/roadmap.md) — milestones V0 → V1.0 and beyond
-- [`docs/architecture/overview.md`](docs/architecture/overview.md) — target
-  architecture, domain model, canonical-vs-derived state map
-- [`docs/adr/`](docs/adr/) — architecture decision records
-- [`docs/current-system.md`](docs/current-system.md) — the predecessor capture
-  tool and the design lessons carried forward
-- [`docs/data-policy.md`](docs/data-policy.md) — why no real municipal data
-  ever enters this repository
+| | |
+|---|---|
+| [Roadmap](docs/roadmap.md) | Milestones V0 → V1.0 and beyond |
+| [Architecture overview](docs/architecture/overview.md) | Domain model, canonical vs derived state |
+| [Decision records](docs/adr/README.md) | 14 ADRs: what was decided and why |
+| [Specs](docs/specs/) | Per-feature specs with acceptance criteria |
+| [AI work log](docs/AI_WORK_LOG.md) | How AI-assisted development went, task by task |
+| [Data policy](docs/data-policy.md) | Why no real municipal data ever enters this repo |
+
+## Background
+
+archivum grows out of [a capture tool I built and ran in
+production](docs/current-system.md) during a municipal Building Department
+internship. That tool classified scanned permits and extracted their fields
+with OCR and a vision-model fallback. It validated them against county
+reference data, and routed everything through human verification before
+filing into a commercial ECM (Laserfiche).
+
+Working next to Laserfiche showed me the larger problem space. This project
+explores it from first principles, at a scale one developer can build
+honestly.
