@@ -146,10 +146,10 @@ Look for recurring task types where AI helps or hurts, common failure modes, hum
   - `ruff check .` passed.
   - `pytest` 137 passed, 0 skipped (125 before plus 12 new), against local Docker Postgres.
   - Live `archivum jobs` run against the dev database: help, backfill dry run, list, `requeue --all-dead` (exit 1 when nothing is dead), and malformed UUID rejection.
-  - CI: not yet run.
+  - CI on push (`47187bb`): green (run 48549537347); 137 passed on Linux, demo OK.
 - **Time:** Unknown; not measured.
 - **Comparison baseline:** None.
-- **Status:** Awaiting review.
+- **Status:** Verified (owner approved; CI green).
 - **Evidence:** This task's diff; local test and CLI output.
 - **Follow-ups noticed (not acted on):**
   - Reprocessing of succeeded jobs, after a processor version bump or a lost `representations` row, is still missing. It is needed before V0.6 if extraction output changes.
