@@ -104,10 +104,10 @@ Look for recurring task types where AI helps or hurts, common failure modes, hum
   - `ruff check .` passed; `pytest` 125 passed.
   - Migrations up → down → up clean on a fresh scratch database.
   - `scripts/demo.sh` passed in a Linux python:3.14 container against local Postgres: pending before the worker, text after `worker --drain`.
-  - Not run natively on Windows: Git Bash path mangling and CRLF line endings, local-only issues. CI on push: not yet run.
+  - Not run natively on Windows: Git Bash path mangling and CRLF line endings, local-only issues. CI on push (`cee3631`): green (run 46725992162); 125 passed on Linux, demo OK.
 - **Time:** Unknown; not measured.
 - **Comparison baseline:** None.
-- **Status:** Awaiting review.
+- **Status:** Verified (owner approved; CI green).
 - **Evidence:** This commit's diff; local test and demo output.
 - **Follow-ups noticed (not acted on):**
   - No backfill/reprocess command, so content from before V0.5a has no extracted text.
