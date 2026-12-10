@@ -155,3 +155,36 @@ Look for recurring task types where AI helps or hurts, common failure modes, hum
   - Reprocessing of succeeded jobs, after a processor version bump or a lost `representations` row, is still missing. It is needed before V0.6 if extraction output changes.
   - The `alembic downgrade base` issue on populated databases is still undocumented (from 2026-12-01).
   - The claim-query `EXPLAIN` check and job pruning are still open.
+
+### 2026-12-10 — Migration downgrade policy (ADR-0013) and 0002 data-loss fix
+- **Objective / acceptance criteria:** Document the `alembic downgrade base` failure on populated databases, a follow-up from 2026-12-01. Record what each downgrade does to existing data, in a place an operator will find.
+- **Scope:** New ADR-0013, one README paragraph, a refusal guard in migration 0002's downgrade, and new `tests/test_migrations.py`.
+- **AI involvement:**
+  - Read all six migrations and found the failure was deliberate: 0003's docstring documents it, as part of a refuse-rather-than-destroy practice across 0003–0006.
+  - Drafted the ADR, then tested its claims on a scratch database.
+- **Human involvement:** Asked for the documentation. Approved fixing 0002 once the agent surfaced the data-loss path.
+- **Outcome:**
+  - ADR-0013 records the policy that already existed: refuse rather than destroy canonical or owed data; derived and finished-job data may be dropped; narrowing a CHECK is a refusal too. It includes a per-migration table.
+  - Scratch-database tests:
+    - Queued jobs: 0006 refuses.
+    - Versioned document: fails at 0003, and the whole `downgrade base` rolls back to head.
+    - **One single-version document, no metadata, idle queue: `downgrade base` succeeds and deletes the document.** The cause is that 0002's downgrade has no guard.
+  - **Agent error caught by verification:** the first ADR draft claimed `downgrade base` "succeeds only on a database with no documents". The scratch-database test disproved it before anything was committed. The 2026-12-01 note had called the issue "undocumented". It was in fact documented, per migration, but not anywhere an operator would look.
+- **Fix:**
+  - 0002's downgrade now refuses if any row beyond the two seed rows exists, in entries, principals, blobs or audit events.
+  - Written test-first: on a scratch database holding one single-version document, `downgrade base` must refuse, stay at head, and keep the document. Before the guard, the test failed with "DID NOT RAISE".
+  - A second test checks that an empty database still round-trips.
+- **AI review** (fresh context; it read the code but ran nothing) found nothing blocking. It confirmed the 0002 guard is complete: the foreign keys mean every document and version row also implies a non-root entry or a blob. Acted on:
+  - ADR wording for 0005 (it drops `entries.revision`).
+  - `env.py` now uses `fileConfig(..., disable_existing_loggers=False)`. Running Alembic in-process from tests would otherwise silence loggers for the rest of the session.
+  - Paths in the migration tests are now fixed relative to the test file. Verified by running from outside the repo.
+  - try/finally around dropping the scratch database.
+  - A comment explaining why the test's MIME type matters.
+- **Scope deviations:** The 0002 fix grew out of the documentation task. The owner approved it after the agent surfaced it.
+- **Verification:** Three scenarios run by hand on a scratch database (`downgrade_probe`, dropped afterwards). `ruff check .` passed. `pytest` 139 passed (137 plus 2 migration tests).
+- **Time:** Unknown; not measured.
+- **Comparison baseline:** None.
+- **Status:** Owner approved; CI pending.
+- **Evidence:** ADR-0013; scratch-database command output in this session.
+- **Follow-ups noticed (not acted on):**
+  - Downgrade refusals for 0003, 0004 and 0006 are verified by hand only. Only 0002's has a pytest.

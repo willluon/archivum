@@ -6,6 +6,11 @@ ADR-0003 (content addressing), ADR-0004 (audit).
 Seeds two well-known rows at fixed sentinel UUIDs: the system principal and
 the root folder.
 
+Downgrade REFUSES if anything beyond those two seed rows exists — dropping
+the repository's tables is not reversibility (ADR-0013). Without this guard
+an archive of single-version documents passed every later downgrade and was
+then deleted here.
+
 Revision ID: 0002
 Revises: 0001
 Create Date: 2026-08-12
@@ -209,6 +214,20 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute(
+        f"""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM entries WHERE id <> '{ROOT_ENTRY_ID}')
+               OR EXISTS (SELECT 1 FROM principals WHERE id <> '{SYSTEM_PRINCIPAL_ID}')
+               OR EXISTS (SELECT 1 FROM blobs)
+               OR EXISTS (SELECT 1 FROM audit_events) THEN
+                RAISE EXCEPTION
+                    'refusing to downgrade 0002: repository data exists and would be destroyed';
+            END IF;
+        END $$;
+        """
+    )
     op.drop_table("audit_events")
     op.drop_constraint("fk_documents_current_version", "documents", type_="foreignkey")
     op.drop_table("document_versions")

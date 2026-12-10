@@ -6,7 +6,9 @@ from archivum.db import create_db_engine, metadata
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Keep loggers created before Alembic runs (e.g. archivum.processing
+    # when migrations run in-process from tests) enabled
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = metadata
 

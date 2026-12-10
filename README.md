@@ -76,6 +76,9 @@ ruff check .
 `DATABASE_URL` overrides the default connection string
 (`postgresql+psycopg://archivum:archivum@localhost:5432/archivum`).
 
+Downgrades are for development, not for rolling back a populated database:
+they refuse rather than destroy data, so back up before upgrading (ADR-0013).
+
 Operator commands for the processing queue use the database directly, like
 `archivum worker` (ADR-0012):
 
