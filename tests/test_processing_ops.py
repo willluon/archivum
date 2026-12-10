@@ -1,6 +1,7 @@
-"""Operator commands for the processing queue (spec:
-docs/specs/v0.5a-ops-backfill-dead-jobs.md, ADR-0012): backfill, job
-listing, and dead-job requeue — as services and through the `jobs` CLI.
+"""Operator commands for the processing queue (specs:
+docs/specs/v0.5a-ops-backfill-dead-jobs.md, docs/specs/v0.5a-ops-reprocess.md;
+ADR-0012, ADR-0014): backfill, job listing, dead-job requeue, and
+reprocessing — as services and through the `jobs` CLI.
 DB tests skip without PostgreSQL.
 """
 
@@ -13,7 +14,17 @@ from sqlalchemy import delete, func, select, update
 from archivum.cli import main
 from archivum.db.tables import processing_jobs, representations
 from archivum.identity import ROOT_ENTRY_ID
-from archivum.processing import Worker, backfill, enqueue, list_jobs, requeue_all_dead
+from archivum.processing import (
+    ReprocessResult,
+    Worker,
+    backfill,
+    claim,
+    enqueue,
+    list_jobs,
+    reprocess,
+    requeue_all_dead,
+)
+from archivum.processing.processors import ExtractText
 
 
 def _ingest(svc, actor, data: bytes, mime: str, title: str):
@@ -229,3 +240,162 @@ def test_cli_requeue_exit_codes(svc, actor, capsys):
         with pytest.raises(SystemExit) as exc:
             main(bad)
         assert exc.value.code == 2
+
+
+# ── reprocess ─────────────────────────────────────────────────────────────
+
+
+class ExtractTextV2(ExtractText):
+    version = "2"
+
+
+V2 = {"extract_text": ExtractTextV2()}
+
+
+def _drain(svc, registry=None):
+    return Worker(svc.engine, svc.store, registry=registry).drain()
+
+
+def _reps(engine):
+    with engine.connect() as conn:
+        rows = conn.execute(select(representations.c.blob_id, representations.c.processor_version))
+        return dict(rows.all())
+
+
+def _drop_rep(engine, blob_id):
+    with engine.begin() as conn:
+        conn.execute(delete(representations).where(representations.c.blob_id == blob_id))
+
+
+def test_reprocess_resets_stale_content_and_worker_regenerates(svc, actor):
+    _ingest(svc, actor, b"stale synthetic", "text/plain", "s.txt")
+    _drain(svc)
+
+    result = reprocess(svc.engine, registry=V2)
+
+    assert (result.stale, result.lost) == (1, 0)
+    [job] = _jobs(svc.engine)
+    assert (job.state, job.attempts, job.finished_at) == ("queued", 0, None)
+    _drain(svc, V2)
+    assert list(_reps(svc.engine).values()) == ["2"]
+
+
+def test_reprocess_resets_lost_content_and_worker_regenerates(svc, actor):
+    _ingest(svc, actor, b"lost synthetic", "text/plain", "l.txt")
+    _drain(svc)
+    [job] = _jobs(svc.engine)
+    _drop_rep(svc.engine, job.blob_id)
+
+    result = reprocess(svc.engine)
+
+    assert (result.stale, result.lost) == (0, 1)
+    _drain(svc)
+    assert _reps(svc.engine) == {job.blob_id: "1"}
+
+
+def test_reprocess_leaves_current_and_unfinished_jobs_alone(svc, actor):
+    for n in range(4):
+        _ingest(svc, actor, f"alone {n} synthetic".encode(), "text/plain", f"{n}.txt")
+    _drain(svc)
+    before = _jobs(svc.engine)
+
+    # all succeeded at the current version: nothing to do
+    assert reprocess(svc.engine, dry_run=True) == ReprocessResult(stale=0, lost=0)
+    assert reprocess(svc.engine) == ReprocessResult(stale=0, lost=0)
+    assert _jobs(svc.engine) == before
+
+    a, b, c, d = before
+    _mark(svc.engine, b.id, "queued")
+    assert claim(svc.engine, "busy-worker").id == b.id  # b is now running
+    _mark(svc.engine, c.id, "queued")
+    _mark(svc.engine, d.id, "dead")
+    with svc.engine.begin() as conn:
+        conn.execute(delete(representations))  # every job is now stale *and* lost
+    unfinished = _jobs(svc.engine)[1:]
+
+    result = reprocess(svc.engine, registry=V2)
+
+    assert (result.stale, result.lost) == (0, 1)  # only a, which had succeeded
+    after = _jobs(svc.engine)
+    assert after[0].state == "queued"
+    assert after[1:] == unfinished
+
+
+def test_reprocess_is_idempotent(svc, actor):
+    _ingest(svc, actor, b"twice synthetic", "text/plain", "t.txt")
+    _drain(svc)
+    assert reprocess(svc.engine, registry=V2).stale == 1
+    again = reprocess(svc.engine, registry=V2)
+    assert (again.stale, again.lost) == (0, 0)
+
+
+def test_reprocess_dry_run_predicts_real_run_and_writes_nothing(svc, actor):
+    for n in range(3):
+        _ingest(svc, actor, f"dry {n} synthetic".encode(), "text/plain", f"{n}.txt")
+    _drain(svc)
+    _drop_rep(svc.engine, _jobs(svc.engine)[0].blob_id)
+    before = _jobs(svc.engine)
+
+    dry = reprocess(svc.engine, registry=V2, dry_run=True)
+    assert _jobs(svc.engine) == before
+    real = reprocess(svc.engine, registry=V2)
+
+    assert dry == real
+    assert (real.stale, real.lost) == (2, 1)
+
+
+@pytest.fixture
+def api(clean_db, store):
+    from fastapi.testclient import TestClient
+
+    from archivum.api import create_app
+
+    app = create_app(engine=clean_db, store=store, max_upload_bytes=1024 * 1024)
+    with TestClient(app) as client:
+        client.headers.update({"X-Archivum-Actor": "api-tester"})
+        yield client
+
+
+def test_old_text_is_served_while_reprocess_is_pending(api, clean_db, store):
+    ids = []
+    for name in ("stale.txt", "lost.txt"):
+        r = api.post(
+            "/api/v1/documents",
+            files={"file": (name, io.BytesIO(f"{name} synthetic".encode()), "text/plain")},
+            data={"parent_id": str(ROOT_ENTRY_ID)},
+        )
+        assert r.status_code == 201, r.text
+        ids.append(r.json()["id"])
+    Worker(clean_db, store).drain()
+    stale_doc, lost_doc = ids
+    [lost_job] = [j for j in _jobs(clean_db) if j.payload["document_id"] == lost_doc]
+    _drop_rep(clean_db, lost_job.blob_id)
+
+    assert reprocess(clean_db, registry=V2) == ReprocessResult(stale=1, lost=1)
+
+    r = api.get(f"/api/v1/documents/{stale_doc}/versions/1/text")
+    assert r.status_code == 200
+    assert r.json()["text"] == "stale.txt synthetic"
+    assert r.headers["etag"].endswith('-1"')
+    # lost text was a 404 before reprocess; now it is pending like any new job
+    r = api.get(f"/api/v1/documents/{lost_doc}/versions/1/text")
+    assert r.status_code == 202
+    assert r.json() == {"state": "queued", "attempts": 0}
+
+
+def test_cli_reprocess(svc, actor, capsys):
+    _ingest(svc, actor, b"cli reprocess synthetic", "text/plain", "c.txt")
+    _drain(svc)
+    [job] = _jobs(svc.engine)
+    _drop_rep(svc.engine, job.blob_id)
+
+    assert main(["jobs", "reprocess", "--dry-run"]) == 0
+    assert "would reset: 0 stale, 1 lost" in capsys.readouterr().out
+    assert _jobs(svc.engine)[0].state == "succeeded"
+
+    assert main(["jobs", "reprocess"]) == 0
+    assert "reset: 0 stale, 1 lost" in capsys.readouterr().out
+    assert _jobs(svc.engine)[0].state == "queued"
+
+    assert main(["jobs", "reprocess"]) == 0  # nothing to reset is still exit 0
+    assert "reset: 0 stale, 0 lost" in capsys.readouterr().out

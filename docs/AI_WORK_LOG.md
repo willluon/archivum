@@ -181,10 +181,38 @@ Look for recurring task types where AI helps or hurts, common failure modes, hum
   - try/finally around dropping the scratch database.
   - A comment explaining why the test's MIME type matters.
 - **Scope deviations:** The 0002 fix grew out of the documentation task. The owner approved it after the agent surfaced it.
-- **Verification:** Three scenarios run by hand on a scratch database (`downgrade_probe`, dropped afterwards). `ruff check .` passed. `pytest` 139 passed (137 plus 2 migration tests).
+- **Verification:** Three scenarios run by hand on a scratch database (`downgrade_probe`, dropped afterwards). `ruff check .` passed. `pytest` 139 passed (137 plus 2 migration tests). CI on push (`ba83622`): green (run 48553023959); 139 passed, including the scratch-database migration tests; demo OK.
 - **Time:** Unknown; not measured.
 - **Comparison baseline:** None.
-- **Status:** Owner approved; CI pending.
+- **Status:** Verified (owner approved; CI green).
 - **Evidence:** ADR-0013; scratch-database command output in this session.
 - **Follow-ups noticed (not acted on):**
   - Downgrade refusals for 0003, 0004 and 0006 are verified by hand only. Only 0002's has a pytest.
+
+### 2026-12-10 — Reprocess stale or lost derived text (ADR-0014)
+- **Objective / acceptance criteria:** `archivum jobs reprocess [--dry-run]` re-runs succeeded jobs whose text came from an older processor version, or whose representation row is lost. Spec: `docs/specs/v0.5a-ops-reprocess.md` (8 acceptance criteria).
+- **Scope:** `processing/__init__.py` (`reprocess` and `ReprocessResult`), `cli.py` (one subcommand), a comment in `documents.py`, README, ADR-0014, tests. No schema or API contract change.
+- **AI involvement:** Drafted the spec with two decisions surfaced and recommendations made. Wrote tests before the implementation, implemented, ran a mutation check, and wrote the ADR. Separate fresh-context AI review.
+- **Human involvement:** Chose to reset the existing job row rather than keep a new row per processor version, and chose a manual trigger over automatic. Approved the spec.
+- **Outcome:**
+  - Two-part reset per processor: stale (EXISTS a representation with a different `processor_version`) and lost (NOT EXISTS a representation). Both only touch `state = 'succeeded'` rows, as one UPDATE per condition, inside one transaction. The dry run counts with the same conditions.
+  - ADR-0014: a job's key identifies content, not a run. The row is reused on re-run and describes the latest run. This amends ADR-0011 §2.
+  - **Spec error caught by a test:** the draft said lost text keeps returning 404 until its re-run finishes. It returns 202 pending, because `text_status` falls back to the job state. The test written from the draft failed. The spec was amended, with no code change (202 is the more accurate answer).
+  - Mutation check: with the `state = 'succeeded'` filter removed, 3 reprocess tests fail.
+  - Agent tidy-up: one test called `reprocess` four times with an unclear expectation, and another used an annotation lookup instead of importing `ReprocessResult`. Both rewritten before review.
+  - **AI review** (fresh context; read the code but ran nothing) found nothing blocking. The agent then printed the compiled SQL to confirm the subqueries tie each check to its own job and the count reads only `processing_jobs`. Acted on:
+    - ADR-0014 and the README now say to run reprocess only after every worker is upgraded; otherwise an old worker can rewrite stale text. A version rollback also counts as stale.
+    - The text-endpoint test finds the lost document's job by document, not by the order of job IDs.
+    - Spec wording: two UPDATEs per processor kind, not one.
+- **Scope deviations:** None.
+- **Verification:**
+  - `ruff check .` passed.
+  - `pytest` 146 passed (139 plus 7 new).
+  - Live `archivum jobs reprocess [--dry-run]` against the dev database: exit 0.
+  - CI: not yet run.
+- **Time:** Unknown; not measured.
+- **Comparison baseline:** None.
+- **Status:** Owner approved; CI pending.
+- **Evidence:** This task's diff; local test and CLI output.
+- **Follow-ups noticed (not acted on):**
+  - There are no queue priorities, so a large reprocess delays extraction for new uploads.

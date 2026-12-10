@@ -70,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = jobs_sub.add_parser("list", help="list jobs, most recently updated first")
     p.add_argument("--state", choices=JOB_STATES)
     p.add_argument("--limit", type=_positive_int, default=50)
+    p = jobs_sub.add_parser("reprocess", help="re-run succeeded jobs whose text is stale or lost")
+    p.add_argument("--dry-run", action="store_true", help="report what would be reset")
     p = jobs_sub.add_parser("requeue", help="give dead jobs a fresh set of attempts")
     target = p.add_mutually_exclusive_group(required=True)
     target.add_argument("job_id", nargs="?", type=uuid.UUID)
@@ -335,7 +337,13 @@ def run_worker(args) -> int:
 
 def run_jobs(args) -> int:
     from archivum.db import create_db_engine
-    from archivum.processing import backfill, list_jobs, requeue_all_dead, requeue_dead
+    from archivum.processing import (
+        backfill,
+        list_jobs,
+        reprocess,
+        requeue_all_dead,
+        requeue_dead,
+    )
 
     engine = create_db_engine()
     if args.jobs_command == "backfill":
@@ -357,6 +365,10 @@ def run_jobs(args) -> int:
                 f"{j['attempts']}/{j['max_attempts']}  "
                 f"{j['updated_at']:%Y-%m-%d %H:%M:%S}  {error}".rstrip()
             )
+    elif args.jobs_command == "reprocess":
+        result = reprocess(engine, dry_run=args.dry_run)
+        label = "would reset" if args.dry_run else "reset"
+        print(f"{label}: {result.stale} stale, {result.lost} lost")
     elif args.all_dead:
         count = requeue_all_dead(engine)
         print(f"requeued: {count} job(s)")

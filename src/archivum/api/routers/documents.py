@@ -280,8 +280,8 @@ def version_text(
             f"text extraction does not support {version['mime_type']!r}",
         )
     # Content stored before V0.5a was never scheduled; a succeeded job whose
-    # derived row was lost also lands here. Neither regenerates on its own
-    # yet (a backfill/reprocess command is a recorded follow-up, ADR-0011).
+    # derived row was lost also lands here. Neither regenerates on its own:
+    # the operator runs `jobs backfill` / `jobs reprocess` (ADR-0012, 0014).
     raise ApiProblem(
         404, "text_not_available", f"no extracted text for version {version_number}"
     )

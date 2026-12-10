@@ -24,7 +24,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import func, or_, select, tuple_, update
+from sqlalchemy import exists, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import OperationalError
@@ -409,6 +409,61 @@ def backfill(
                 skipped += added == 0
         cursor = (rows[-1].created_at, rows[-1].id)
     return BackfillResult(scanned=scanned, enqueued=enqueued, skipped=skipped)
+
+
+@dataclass(frozen=True)
+class ReprocessResult:
+    stale: int  # succeeded jobs whose text came from an older processor version
+    lost: int  # succeeded jobs whose representation row is missing
+
+
+def reprocess(
+    engine: Engine,
+    *,
+    dry_run: bool = False,
+    registry: dict[str, DocumentProcessor] | None = None,
+) -> ReprocessResult:
+    """Reset succeeded jobs whose derived text is stale or lost back to
+    queued with fresh attempts, reusing the job row (ADR-0014). Queued,
+    running and dead jobs are left alone; the old representation keeps
+    being served until the new run completes. A dry run only counts."""
+    stale = lost = 0
+    with engine.begin() as conn:
+        for processor in (registry or default_registry()).values():
+            rep = (
+                (representations.c.blob_id == processing_jobs.c.blob_id)
+                & (representations.c.kind == processor.representation)
+            )
+            succeeded = (processing_jobs.c.kind == processor.kind) & (
+                processing_jobs.c.state == "succeeded"
+            )
+            conditions = {
+                "stale": exists().where(
+                    rep, representations.c.processor_version != processor.version
+                ),
+                "lost": ~exists().where(rep),
+            }
+            counts = {}
+            for name, condition in conditions.items():
+                if dry_run:
+                    counts[name] = conn.execute(
+                        select(func.count()).where(succeeded, condition)
+                    ).scalar_one()
+                else:
+                    counts[name] = conn.execute(
+                        update(processing_jobs)
+                        .where(succeeded, condition)
+                        .values(
+                            state="queued",
+                            attempts=0,
+                            run_after=func.now(),
+                            finished_at=None,
+                            updated_at=func.now(),
+                        )
+                    ).rowcount
+            stale += counts["stale"]
+            lost += counts["lost"]
+    return ReprocessResult(stale=stale, lost=lost)
 
 
 # ── worker ─────────────────────────────────────────────────────────────────

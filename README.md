@@ -86,6 +86,7 @@ Operator commands for the processing queue use the database directly, like
 archivum jobs backfill [--dry-run]       # enqueue processing for content stored before V0.5a
 archivum jobs list [--state dead]        # recent jobs with attempts and last error
 archivum jobs requeue JOB_ID             # retry a dead job (or --all-dead)
+archivum jobs reprocess [--dry-run]      # re-run stale or lost text; after all workers are upgraded
 ```
 
 ## Documentation
