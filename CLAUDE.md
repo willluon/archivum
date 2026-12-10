@@ -21,7 +21,7 @@ Use AI to plan, implement, review, test, debug, and maintain software. Collect e
 ## Development workflow
 For each feature or bug fix:
 1. Inspect relevant code and establish the current behavior.
-2. Write a short spec: objective, scope, non-goals, acceptance criteria, and affected components. For bugs, capture reproduction steps where possible.
+2. Write a short spec: objective, scope, non-goals, acceptance criteria, and affected components. For bugs, capture reproduction steps where possible. If the task makes a significant architectural, contract, security, or trust-model decision, record it as an ADR in `docs/adr/` (existing format: Status, Context, Decisions, Consequences) and list it in the spec's affected components.
 3. Implement the smallest coherent change that satisfies the spec.
 4. Add or update relevant tests; the owner checks that they test the intended behavior.
 5. Run applicable tests/build checks and record actual results.

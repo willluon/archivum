@@ -115,3 +115,43 @@ Look for recurring task types where AI helps or hurts, common failure modes, hum
   - No pytest coverage of CLI exit codes; only the demo covers them.
   - Check the claim query with `EXPLAIN` once many succeeded jobs exist; they are never pruned.
   - CI demo logs warnings for leftover test jobs whose files were in pytest temp dirs.
+
+### 2026-12-10 — Operator commands: backfill and dead-job tools (ADR-0012)
+- **Objective / acceptance criteria:** Close two V0.5a follow-ups. Add `archivum jobs backfill [--dry-run]` for content stored before V0.5a, plus `jobs list` and `jobs requeue <id> | --all-dead`. Spec: `docs/specs/v0.5a-ops-backfill-dead-jobs.md` (9 acceptance criteria).
+- **Scope:** `processing/__init__.py` (three new functions and a result dataclass), `cli.py` (`jobs` group), ADR-0012, README, spec, `tests/test_processing_ops.py`. One line in `CLAUDE.md` adds ADRs to the workflow at the owner's request. No schema or API contract change.
+- **AI involvement:** Assessed repo state and proposed the task. Surfaced the scope and surface decisions. Wrote the spec, wrote tests before the implementation, and implemented. Started Docker remotely so database tests could run. Separate fresh-context AI review of the diff.
+- **Human involvement:**
+  - Chose the scope (backfill plus dead-job tools; reprocessing deferred).
+  - Chose direct-database operator commands over HTTP admin endpoints.
+  - Approved the spec.
+  - Asked to keep ADRs as a standing workflow step.
+- **Outcome:**
+  - Three commands, all direct-database, like `worker`.
+    - Backfill walks versions oldest first with keyset pagination, one transaction per batch. It reuses idempotent enqueue.
+    - The dry run only reads. It tracks keys across batches so its counts match a real run.
+  - **Bug found that predates this task:** `processing.enqueue()` always returned `False`, because SQLAlchemy 2.1 reports `rowcount = -1` for `INSERT … ON CONFLICT DO NOTHING`. No caller used the value, so V0.5a's tests never saw it. Backfill's counts exposed it. Fixed with `RETURNING id`, plus a regression test.
+  - `enqueue_for_version` now returns how many jobs it queued. It returned None before, and its callers ignore the value.
+  - ADR-0012 records the trust boundary (`DATABASE_URL`) and the rule for future commands: queue and internal-machinery commands use the database directly; user actions on documents go through the API.
+  - Agent errors caught during the task:
+    - A test helper changed states without updating `updated_at`.
+    - A heredoc escaping mistake left a syntax error in `cli.py`; the next test run caught it.
+  - **AI review** (fresh context, no shell, so it ran no tests) found nothing blocking. Acted on:
+    - The dry-run test ran as a single batch, so it never tested cross-batch tracking. It now uses `batch_size=1`. A mutation check confirmed it fails when the cross-batch set is removed.
+    - The dry-run test picked its surviving job by id order, not by content. It now selects by document.
+    - `--limit` accepted 0 and negative values. It is now validated: argparse exits 2.
+    - The backfill docstring now notes that a version committed mid-run behind the cursor can be skipped, which is harmless because its own transaction enqueued its jobs.
+  - Kept as designed: `requeue --all-dead` with nothing dead prints `requeued: 0` and exits 1.
+- **Scope deviations:** The `enqueue` return-value fix (outside the spec, flagged to the owner). The `CLAUDE.md` workflow line (owner request).
+- **Verification:**
+  - `ruff check .` passed.
+  - `pytest` 137 passed, 0 skipped (125 before plus 12 new), against local Docker Postgres.
+  - Live `archivum jobs` run against the dev database: help, backfill dry run, list, `requeue --all-dead` (exit 1 when nothing is dead), and malformed UUID rejection.
+  - CI: not yet run.
+- **Time:** Unknown; not measured.
+- **Comparison baseline:** None.
+- **Status:** Awaiting review.
+- **Evidence:** This task's diff; local test and CLI output.
+- **Follow-ups noticed (not acted on):**
+  - Reprocessing of succeeded jobs, after a processor version bump or a lost `representations` row, is still missing. It is needed before V0.6 if extraction output changes.
+  - The `alembic downgrade base` issue on populated databases is still undocumented (from 2026-12-01).
+  - The claim-query `EXPLAIN` check and job pruning are still open.

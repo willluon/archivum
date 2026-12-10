@@ -24,13 +24,13 @@ import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import OperationalError
 
 from archivum.content import ContentStore
-from archivum.db.tables import blobs, processing_jobs, representations
+from archivum.db.tables import blobs, document_versions, processing_jobs, representations
 from archivum.domain import new_id
 from archivum.processing.processors import DocumentProcessor, default_registry
 
@@ -62,7 +62,8 @@ def enqueue(
 ) -> bool:
     """Schedule `kind` for this content. Returns False when the content was
     already scheduled (idempotent no-op)."""
-    result = conn.execute(
+    # RETURNING, not rowcount: SQLAlchemy reports rowcount -1 for this INSERT
+    inserted = conn.execute(
         pg_insert(processing_jobs)
         .values(
             id=new_id(),
@@ -72,8 +73,25 @@ def enqueue(
             payload=payload,
         )
         .on_conflict_do_nothing(index_elements=["idempotency_key"])
-    )
-    return result.rowcount == 1
+        .returning(processing_jobs.c.id)
+    ).first()
+    return inserted is not None
+
+
+def _planned_jobs(
+    registry: dict[str, DocumentProcessor],
+    *,
+    mime_type: str,
+    document_id: uuid.UUID,
+    version_number: int,
+) -> list[tuple[str, dict]]:
+    """(kind, payload) for every registered processor supporting this MIME type."""
+    payload = {
+        "document_id": str(document_id),
+        "version_number": version_number,
+        "mime_type": mime_type,
+    }
+    return [(p.kind, payload) for p in registry.values() if p.supports(mime_type)]
 
 
 def enqueue_for_version(
@@ -85,21 +103,17 @@ def enqueue_for_version(
     document_id: uuid.UUID,
     version_number: int,
     registry: dict[str, DocumentProcessor] | None = None,
-) -> None:
-    """Enqueue every registered processor that supports this MIME type."""
-    for processor in (registry or default_registry()).values():
-        if processor.supports(mime_type):
-            enqueue(
-                conn,
-                kind=processor.kind,
-                blob_id=blob_id,
-                sha256=sha256,
-                payload={
-                    "document_id": str(document_id),
-                    "version_number": version_number,
-                    "mime_type": mime_type,
-                },
-            )
+) -> int:
+    """Enqueue every registered processor that supports this MIME type.
+    Returns how many jobs were newly scheduled."""
+    planned = _planned_jobs(
+        registry or default_registry(),
+        mime_type=mime_type, document_id=document_id, version_number=version_number,
+    )
+    return sum(
+        enqueue(conn, kind=kind, blob_id=blob_id, sha256=sha256, payload=payload)
+        for kind, payload in planned
+    )
 
 
 # ── claim / complete / fail (short transactions of their own) ──────────────
@@ -277,6 +291,124 @@ def requeue_dead(engine: Engine, job_id: uuid.UUID) -> bool:
                 )
             ).rowcount
         )
+
+
+# ── operator commands (ADR-0012) ───────────────────────────────────────────
+
+
+def requeue_all_dead(engine: Engine) -> int:
+    """requeue_dead for every dead job, in one statement. Returns the count."""
+    with engine.begin() as conn:
+        return conn.execute(
+            update(processing_jobs)
+            .where(processing_jobs.c.state == "dead")
+            .values(
+                state="queued",
+                attempts=0,
+                run_after=func.now(),
+                finished_at=None,
+                updated_at=func.now(),
+            )
+        ).rowcount
+
+
+def list_jobs(engine: Engine, *, state: str | None = None, limit: int = 50) -> list[dict]:
+    """Jobs, most recently updated first."""
+    query = select(
+        processing_jobs.c.id,
+        processing_jobs.c.kind,
+        processing_jobs.c.state,
+        processing_jobs.c.attempts,
+        processing_jobs.c.max_attempts,
+        processing_jobs.c.updated_at,
+        processing_jobs.c.last_error,
+    )
+    if state is not None:
+        query = query.where(processing_jobs.c.state == state)
+    query = query.order_by(processing_jobs.c.updated_at.desc(), processing_jobs.c.id).limit(limit)
+    with engine.connect() as conn:
+        return [dict(row._mapping) for row in conn.execute(query)]
+
+
+@dataclass(frozen=True)
+class BackfillResult:
+    scanned: int  # versions examined
+    enqueued: int  # jobs newly scheduled (or that would be, on a dry run)
+    skipped: int  # versions that yielded no new job: already scheduled or unsupported
+
+
+def backfill(
+    engine: Engine,
+    *,
+    dry_run: bool = False,
+    batch_size: int = 500,
+    registry: dict[str, DocumentProcessor] | None = None,
+) -> BackfillResult:
+    """Enqueue processing for every version that lacks it — content stored
+    before V0.5a. Oldest version first, so shared content gets the payload
+    live ingest would have given it. One transaction per batch; safe to
+    re-run or interrupt, since enqueue is idempotent. A dry run only reads.
+    A version committed mid-run with a created_at behind the cursor can be
+    passed over; harmless, because its own transaction enqueued its jobs."""
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive")
+    registry = registry or default_registry()
+    scanned = enqueued = skipped = 0
+    seen: set[str] = set()  # dry run: keys this run would already have inserted
+    cursor = None
+    while True:
+        query = (
+            select(
+                document_versions.c.id,
+                document_versions.c.created_at,
+                document_versions.c.document_id,
+                document_versions.c.version_number,
+                document_versions.c.mime_type,
+                document_versions.c.blob_id,
+                blobs.c.sha256,
+            )
+            .select_from(document_versions.join(blobs, document_versions.c.blob_id == blobs.c.id))
+            .order_by(document_versions.c.created_at, document_versions.c.id)
+            .limit(batch_size)
+        )
+        if cursor is not None:
+            query = query.where(
+                tuple_(document_versions.c.created_at, document_versions.c.id) > cursor
+            )
+        with engine.begin() as conn:
+            rows = conn.execute(query).all()
+            if not rows:
+                break
+            if dry_run:
+                existing = set(
+                    conn.execute(
+                        select(processing_jobs.c.idempotency_key).where(
+                            processing_jobs.c.blob_id.in_({r.blob_id for r in rows})
+                        )
+                    ).scalars()
+                )
+            for r in rows:
+                if dry_run:
+                    keys = {
+                        f"{kind}:{r.sha256.hex()}"
+                        for kind, _ in _planned_jobs(
+                            registry, mime_type=r.mime_type,
+                            document_id=r.document_id, version_number=r.version_number,
+                        )
+                    } - existing - seen
+                    seen |= keys
+                    added = len(keys)
+                else:
+                    added = enqueue_for_version(
+                        conn, blob_id=r.blob_id, sha256=r.sha256, mime_type=r.mime_type,
+                        document_id=r.document_id, version_number=r.version_number,
+                        registry=registry,
+                    )
+                scanned += 1
+                enqueued += added
+                skipped += added == 0
+        cursor = (rows[-1].created_at, rows[-1].id)
+    return BackfillResult(scanned=scanned, enqueued=enqueued, skipped=skipped)
 
 
 # ── worker ─────────────────────────────────────────────────────────────────

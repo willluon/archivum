@@ -1,18 +1,21 @@
 """archivum CLI — a pure HTTP client of the archivum API (ADR-0010).
 
-Every command except `serve` and `worker` talks to the API at ARCHIVUM_API_URL
-(default http://127.0.0.1:8000). Configuration: ARCHIVUM_ACTOR (actor display
-name, default OS user); for `serve` and `worker`: DATABASE_URL,
-ARCHIVUM_STORE_ROOT.
+Every command except `serve`, `worker` and `jobs` talks to the API at
+ARCHIVUM_API_URL (default http://127.0.0.1:8000). Those three are server-side
+operator commands that use the database directly (ADR-0012). Configuration:
+ARCHIVUM_ACTOR (actor display name, default OS user); for `serve`, `worker`
+and `jobs`: DATABASE_URL; for `serve` and `worker`: ARCHIVUM_STORE_ROOT.
 """
 
 import argparse
 import getpass
 import os
 import sys
+import uuid
 
 from archivum.client import ApiError, ApiUnreachable, ArchivumClient
 
+JOB_STATES = ("queued", "running", "succeeded", "dead")
 FIELD_TYPES = ("text", "integer", "decimal", "boolean", "date", "datetime")
 VALUE_ORIGINS = ("manual", "extracted", "imported", "system")
 
@@ -40,6 +43,13 @@ def _print_folder(info: dict, etag: str) -> None:
     print(f"revision: {info['revision']} (ETag {etag})")
 
 
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="archivum", description="archivum API client")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -52,6 +62,18 @@ def build_parser() -> argparse.ArgumentParser:
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--once", action="store_true", help="process at most one due job")
     mode.add_argument("--drain", action="store_true", help="process jobs until none is due")
+
+    jobs_p = sub.add_parser("jobs", help="processing queue operations (direct database access)")
+    jobs_sub = jobs_p.add_subparsers(dest="jobs_command", required=True)
+    p = jobs_sub.add_parser("backfill", help="enqueue processing for versions that lack it")
+    p.add_argument("--dry-run", action="store_true", help="report what would be enqueued")
+    p = jobs_sub.add_parser("list", help="list jobs, most recently updated first")
+    p.add_argument("--state", choices=JOB_STATES)
+    p.add_argument("--limit", type=_positive_int, default=50)
+    p = jobs_sub.add_parser("requeue", help="give dead jobs a fresh set of attempts")
+    target = p.add_mutually_exclusive_group(required=True)
+    target.add_argument("job_id", nargs="?", type=uuid.UUID)
+    target.add_argument("--all-dead", action="store_true", help="requeue every dead job")
 
     p = sub.add_parser("mkdir", help="create a folder")
     p.add_argument("path")
@@ -311,6 +333,43 @@ def run_worker(args) -> int:
     return 0
 
 
+def run_jobs(args) -> int:
+    from archivum.db import create_db_engine
+    from archivum.processing import backfill, list_jobs, requeue_all_dead, requeue_dead
+
+    engine = create_db_engine()
+    if args.jobs_command == "backfill":
+        result = backfill(engine, dry_run=args.dry_run)
+        label = "would enqueue" if args.dry_run else "enqueued"
+        print(f"scanned: {result.scanned} version(s)")
+        print(f"{label}: {result.enqueued} job(s)")
+        print(f"skipped: {result.skipped} version(s) (already scheduled or unsupported)")
+    elif args.jobs_command == "list":
+        jobs = list_jobs(engine, state=args.state, limit=args.limit)
+        if not jobs:
+            print("no jobs")
+        for j in jobs:
+            error = " ".join((j["last_error"] or "").split())
+            if len(error) > 80:
+                error = error[:77] + "..."
+            print(
+                f"{j['id']}  {j['kind']}  {j['state']}  "
+                f"{j['attempts']}/{j['max_attempts']}  "
+                f"{j['updated_at']:%Y-%m-%d %H:%M:%S}  {error}".rstrip()
+            )
+    elif args.all_dead:
+        count = requeue_all_dead(engine)
+        print(f"requeued: {count} job(s)")
+        if not count:
+            return 1
+    elif requeue_dead(engine, args.job_id):
+        print(f"requeued: {args.job_id}")
+    else:
+        print(f"error: job {args.job_id} is not dead or does not exist", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
@@ -324,6 +383,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "worker":
         return run_worker(args)
+
+    if args.command == "jobs":
+        return run_jobs(args)
 
     client = ArchivumClient(actor=os.environ.get("ARCHIVUM_ACTOR") or getpass.getuser())
     try:

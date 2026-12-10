@@ -76,6 +76,15 @@ ruff check .
 `DATABASE_URL` overrides the default connection string
 (`postgresql+psycopg://archivum:archivum@localhost:5432/archivum`).
 
+Operator commands for the processing queue use the database directly, like
+`archivum worker` (ADR-0012):
+
+```bash
+archivum jobs backfill [--dry-run]       # enqueue processing for content stored before V0.5a
+archivum jobs list [--state dead]        # recent jobs with attempts and last error
+archivum jobs requeue JOB_ID             # retry a dead job (or --all-dead)
+```
+
 ## Documentation
 
 - [`docs/roadmap.md`](docs/roadmap.md) — milestones V0 → V1.0 and beyond

@@ -1,0 +1,231 @@
+"""Operator commands for the processing queue (spec:
+docs/specs/v0.5a-ops-backfill-dead-jobs.md, ADR-0012): backfill, job
+listing, and dead-job requeue — as services and through the `jobs` CLI.
+DB tests skip without PostgreSQL.
+"""
+
+import io
+import uuid
+
+import pytest
+from sqlalchemy import delete, func, select, update
+
+from archivum.cli import main
+from archivum.db.tables import processing_jobs, representations
+from archivum.identity import ROOT_ENTRY_ID
+from archivum.processing import Worker, backfill, enqueue, list_jobs, requeue_all_dead
+
+
+def _ingest(svc, actor, data: bytes, mime: str, title: str):
+    return svc.ingest_document(actor, ROOT_ENTRY_ID, io.BytesIO(data), title, mime)
+
+
+def _forget_jobs(engine):
+    """Simulate content stored before V0.5a: versions exist, jobs do not."""
+    with engine.begin() as conn:
+        conn.execute(delete(processing_jobs))
+
+
+def _jobs(engine):
+    with engine.connect() as conn:
+        return conn.execute(select(processing_jobs).order_by(processing_jobs.c.id)).all()
+
+
+def _mark(engine, job_id, state):
+    values = {"state": state, "updated_at": func.now()}  # as every real transition does
+    if state in ("succeeded", "dead"):
+        values["finished_at"] = func.now()
+    with engine.begin() as conn:
+        conn.execute(update(processing_jobs).where(processing_jobs.c.id == job_id).values(**values))
+
+
+# ── enqueue return value (regression: it always returned False) ──────────
+
+
+def test_enqueue_reports_whether_it_scheduled(svc, actor):
+    _ingest(svc, actor, b"enqueue synthetic", "text/plain", "e.txt")
+    [job] = _jobs(svc.engine)
+    with svc.engine.begin() as conn:
+        assert enqueue(conn, kind="probe", blob_id=job.blob_id, sha256=b"\x01", payload={})
+        assert not enqueue(conn, kind="probe", blob_id=job.blob_id, sha256=b"\x01", payload={})
+
+
+# ── backfill ──────────────────────────────────────────────────────────────
+
+
+def test_backfill_enqueues_supported_content_and_worker_extracts(svc, actor):
+    _ingest(svc, actor, b"old text synthetic", "text/plain", "a.txt")
+    _ingest(svc, actor, b"old binary synthetic", "application/octet-stream", "b.bin")
+    _forget_jobs(svc.engine)
+
+    result = backfill(svc.engine)
+
+    assert (result.scanned, result.enqueued, result.skipped) == (2, 1, 1)
+    [job] = _jobs(svc.engine)
+    assert job.state == "queued" and job.kind == "extract_text"
+    Worker(svc.engine, svc.store).drain()
+    with svc.engine.connect() as conn:
+        assert conn.execute(select(representations.c.text)).scalar_one() == "old text synthetic"
+
+
+def test_backfill_is_idempotent_and_leaves_existing_jobs_alone(svc, actor):
+    _ingest(svc, actor, b"queued synthetic", "text/plain", "q.txt")
+    _ingest(svc, actor, b"succeeded synthetic", "text/plain", "s.txt")
+    _ingest(svc, actor, b"dead synthetic", "text/plain", "d.txt")
+    jobs = _jobs(svc.engine)
+    _mark(svc.engine, jobs[1].id, "succeeded")
+    _mark(svc.engine, jobs[2].id, "dead")
+    before = _jobs(svc.engine)
+
+    first = backfill(svc.engine)
+    second = backfill(svc.engine)
+
+    assert (first.enqueued, first.skipped) == (0, 3)
+    assert second.enqueued == 0
+    assert _jobs(svc.engine) == before
+
+
+def test_shared_content_gets_one_job_naming_oldest_version(svc, actor):
+    first = _ingest(svc, actor, b"shared synthetic", "text/plain", "one.txt")
+    _ingest(svc, actor, b"shared synthetic", "text/plain", "two.txt")
+    _forget_jobs(svc.engine)
+
+    result = backfill(svc.engine)
+
+    assert (result.scanned, result.enqueued, result.skipped) == (2, 1, 1)
+    [job] = _jobs(svc.engine)
+    assert job.payload["document_id"] == str(first)
+    assert job.payload["version_number"] == 1
+
+
+def test_dry_run_predicts_real_run_and_writes_nothing(svc, actor):
+    _ingest(svc, actor, b"dry one synthetic", "text/plain", "1.txt")
+    _ingest(svc, actor, b"dry one synthetic", "text/plain", "1-copy.txt")
+    _ingest(svc, actor, b"dry two synthetic", "text/plain", "2.txt")
+    kept_doc = _ingest(svc, actor, b"dry kept synthetic", "text/plain", "3.txt")
+    with svc.engine.begin() as conn:
+        conn.execute(
+            delete(processing_jobs).where(
+                processing_jobs.c.payload["document_id"].astext != str(kept_doc)
+            )
+        )
+    [kept] = _jobs(svc.engine)
+
+    # batch_size=1: the shared content's two versions land in different
+    # batches, so the dry run must carry what it would insert across batches
+    dry = backfill(svc.engine, dry_run=True, batch_size=1)
+    assert _jobs(svc.engine) == [kept]
+    real = backfill(svc.engine, batch_size=1)
+
+    assert dry == real
+    assert (real.scanned, real.enqueued, real.skipped) == (4, 2, 2)
+
+
+def test_backfill_batches_scan_every_version_once(svc, actor):
+    doc = _ingest(svc, actor, b"v1 synthetic", "text/plain", "doc.txt")
+    for n in range(2, 5):
+        data = io.BytesIO(f"v{n} synthetic".encode())
+        svc.create_version(actor, doc, data, mime_type="text/plain")
+    _ingest(svc, actor, b"other synthetic", "text/plain", "other.txt")
+    _forget_jobs(svc.engine)
+
+    result = backfill(svc.engine, batch_size=2)
+
+    assert (result.scanned, result.enqueued, result.skipped) == (5, 5, 0)
+    assert len(_jobs(svc.engine)) == 5
+
+
+def test_backfill_rejects_nonpositive_batch_size(svc):
+    with pytest.raises(ValueError):
+        backfill(svc.engine, batch_size=0)
+
+
+# ── list / requeue ────────────────────────────────────────────────────────
+
+
+def test_list_jobs_filters_limits_and_orders_newest_first(svc, actor):
+    for n in range(3):
+        _ingest(svc, actor, f"list {n} synthetic".encode(), "text/plain", f"{n}.txt")
+    a, b, c = _jobs(svc.engine)
+    _mark(svc.engine, b.id, "dead")
+    _mark(svc.engine, a.id, "dead")  # updated later than b
+
+    dead = list_jobs(svc.engine, state="dead")
+    assert [j["id"] for j in dead] == [a.id, b.id]
+    assert set(dead[0]) == {
+        "id", "kind", "state", "attempts", "max_attempts", "updated_at", "last_error"
+    }
+    assert [j["id"] for j in list_jobs(svc.engine, limit=1)] == [a.id]
+    assert len(list_jobs(svc.engine)) == 3
+
+
+def test_requeue_all_dead_only_touches_dead_jobs(svc, actor):
+    for n in range(3):
+        _ingest(svc, actor, f"rq {n} synthetic".encode(), "text/plain", f"{n}.txt")
+    a, b, c = _jobs(svc.engine)
+    _mark(svc.engine, a.id, "dead")
+    _mark(svc.engine, b.id, "dead")
+    _mark(svc.engine, c.id, "succeeded")
+
+    assert requeue_all_dead(svc.engine) == 2
+    states = {j.id: j.state for j in _jobs(svc.engine)}
+    assert states == {a.id: "queued", b.id: "queued", c.id: "succeeded"}
+    assert requeue_all_dead(svc.engine) == 0
+
+
+# ── CLI ───────────────────────────────────────────────────────────────────
+
+
+def test_cli_backfill_and_dry_run(svc, actor, capsys):
+    _ingest(svc, actor, b"cli backfill synthetic", "text/plain", "c.txt")
+    _forget_jobs(svc.engine)
+
+    assert main(["jobs", "backfill", "--dry-run"]) == 0
+    assert "would enqueue: 1" in capsys.readouterr().out
+    assert _jobs(svc.engine) == []
+
+    assert main(["jobs", "backfill"]) == 0
+    assert "enqueued: 1" in capsys.readouterr().out
+    assert len(_jobs(svc.engine)) == 1
+
+
+def test_cli_list_shows_jobs(svc, actor, capsys):
+    _ingest(svc, actor, b"cli list synthetic", "text/plain", "l.txt")
+    [job] = _jobs(svc.engine)
+    with svc.engine.begin() as conn:
+        conn.execute(
+            update(processing_jobs)
+            .where(processing_jobs.c.id == job.id)
+            .values(state="dead", finished_at=func.now(), last_error="ValueError: synthetic")
+        )
+
+    assert main(["jobs", "list", "--state", "dead"]) == 0
+    out = capsys.readouterr().out
+    assert str(job.id) in out and "dead" in out and "ValueError: synthetic" in out
+
+    assert main(["jobs", "list", "--state", "queued"]) == 0
+    assert "no jobs" in capsys.readouterr().out
+
+
+def test_cli_requeue_exit_codes(svc, actor, capsys):
+    _ingest(svc, actor, b"cli requeue synthetic", "text/plain", "r.txt")
+    [job] = _jobs(svc.engine)
+    _mark(svc.engine, job.id, "dead")
+
+    assert main(["jobs", "requeue", str(job.id)]) == 0
+    assert _jobs(svc.engine)[0].state == "queued"
+    assert main(["jobs", "requeue", str(job.id)]) == 1  # no longer dead
+    assert main(["jobs", "requeue", str(uuid.uuid4())]) == 1  # unknown
+    capsys.readouterr()
+
+    _mark(svc.engine, job.id, "dead")
+    assert main(["jobs", "requeue", "--all-dead"]) == 0
+    assert "requeued: 1" in capsys.readouterr().out
+    assert main(["jobs", "requeue", "--all-dead"]) == 1  # nothing dead
+
+    for bad in (["jobs", "requeue", "not-a-uuid"], ["jobs", "requeue"],
+                ["jobs", "requeue", str(job.id), "--all-dead"],
+                ["jobs", "list", "--limit", "0"]):
+        with pytest.raises(SystemExit) as exc:
+            main(bad)
+        assert exc.value.code == 2
