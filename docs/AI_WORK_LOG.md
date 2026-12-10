@@ -237,7 +237,7 @@ Look for recurring task types where AI helps or hurts, common failure modes, hum
 - **Verification:** Link and fact checks as above. Mermaid rendering and badge display can only be confirmed on GitHub, which the owner reviews on the branch.
 - **Time:** Unknown; not measured.
 - **Comparison baseline:** None.
-- **Status:** Awaiting review.
+- **Status:** Verified (owner reviewed the rendered page on GitHub and approved the merge).
 - **Evidence:** This branch's diff and the rendered README on GitHub.
 - **Follow-ups noticed (not acted on):**
-  - The GitHub repo description mentions search, which doesn't exist yet. The repo has no topics.
+  - None. The repo description (it claimed search, which doesn't exist yet) and topics were updated with the owner's approval via `gh repo edit`.
